@@ -1,0 +1,115 @@
+name: Main guard
+
+# Reusable workflow. GitHub Free cannot protect branches in private
+# repositories, so this checks the rules after the fact: every commit that lands
+# on main must come from a pull request that someone other than its author
+# approved, with green checks. Otherwise the run fails and an issue is opened.
+#
+# Call it from another repository with:
+#   on:
+#     push:
+#       branches: [main]
+#   jobs:
+#     main-guard:
+#       permissions:
+#         contents: read
+#         pull-requests: read
+#         checks: read
+#         issues: write
+#       uses: MyPill-project/.github/.github/workflows/main-guard.yml@main
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  issues: write
+
+jobs:
+  check:
+    name: Reviewed and green
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the pull request behind each commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+          COMMITS: ${{ toJSON(github.event.commits.*.id) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          problems=()
+
+          merged_pr() {
+            # The link between a commit and its pull request can lag the merge.
+            local number
+            for delay in 0 5 10; do
+              sleep "$delay"
+              number=$(gh api "repos/$REPO/commits/$1/pulls" \
+                --jq '[.[] | select(.merged_at != null and .base.ref == "main")][0].number // empty')
+              if [ -n "$number" ]; then
+                echo "$number"
+                return
+              fi
+            done
+          }
+
+          check_pr() {
+            local pr author head approvals bad total
+            pr=$(gh api "repos/$REPO/pulls/$1")
+            author=$(jq -r .user.login <<<"$pr")
+            head=$(jq -r .head.sha <<<"$pr")
+
+            # Each reviewer's latest verdict counts, and only on the final commit.
+            approvals=$(gh api --paginate "repos/$REPO/pulls/$1/reviews?per_page=100" | jq -s \
+              --arg author "$author" --arg head "$head" '
+                add
+                | map(select(.user.login != $author and .state != "COMMENTED" and .state != "PENDING"))
+                | group_by(.user.login) | map(last)
+                | map(select(.state == "APPROVED" and .commit_id == $head)) | length')
+            if [ "$approvals" -eq 0 ]; then
+              problems+=("#$1 was merged without another person approving its final commit.")
+            fi
+
+            gh api "repos/$REPO/commits/$head/check-runs?per_page=100" > checks.json
+            total=$(jq '.check_runs | length' checks.json)
+            bad=$(jq -r '[.check_runs[]
+              | select(.conclusion as $c | ["success", "skipped", "neutral"] | index($c) | not)
+              | .name] | join(", ")' checks.json)
+            if [ "$total" -eq 0 ]; then
+              problems+=("#$1 was merged without any check having run.")
+            elif [ -n "$bad" ]; then
+              problems+=("#$1 was merged with checks that were not green: $bad.")
+            fi
+          }
+
+          declare -A seen=()
+          for sha in $(jq -r --arg head "$HEAD_SHA" '. + [$head] | unique | .[]' <<<"$COMMITS"); do
+            number=$(merged_pr "$sha")
+            if [ -z "$number" ]; then
+              problems+=("$sha was pushed to main without a pull request.")
+            elif [ -z "${seen[$number]:-}" ]; then
+              seen[$number]=1
+              check_pr "$number"
+            fi
+          done
+
+          if [ "${#problems[@]}" -eq 0 ]; then
+            echo "Every commit is reviewed and green."
+            exit 0
+          fi
+
+          {
+            echo "These changes reached \`main\` without following CONTRIBUTING.md:"
+            echo
+            printf -- '- %s\n' "${problems[@]}"
+            echo
+            echo "Review them now, then close this issue. Run: $RUN_URL"
+          } > body.md
+          cat body.md
+          gh api "repos/$REPO/issues" \
+            -f title="Unreviewed change on main (${HEAD_SHA:0:7})" -F body=@body.md --jq .html_url
+          exit 1
