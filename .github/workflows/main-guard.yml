@@ -2,8 +2,8 @@ name: Main guard
 
 # Reusable workflow. GitHub Free cannot protect branches in private
 # repositories, so this checks the rules after the fact: every commit that lands
-# on main must come from a pull request that someone other than its author
-# approved, with green checks. Otherwise the run fails and an issue is opened.
+# on main must come from a pull request with green checks. Otherwise the run
+# fails and an issue is opened.
 #
 # Call it from another repository with:
 #   on:
@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   check:
-    name: Reviewed and green
+    name: Green pull request
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -58,22 +58,8 @@ jobs:
           }
 
           check_pr() {
-            local pr author head approvals bad total
-            pr=$(gh api "repos/$REPO/pulls/$1")
-            author=$(jq -r .user.login <<<"$pr")
-            head=$(jq -r .head.sha <<<"$pr")
-
-            # Each reviewer's latest verdict counts, and only on the final commit.
-            approvals=$(gh api --paginate "repos/$REPO/pulls/$1/reviews?per_page=100" | jq -s \
-              --arg author "$author" --arg head "$head" '
-                add
-                | map(select(.user.login != $author and .state != "COMMENTED" and .state != "PENDING"))
-                | group_by(.user.login) | map(last)
-                | map(select(.state == "APPROVED" and .commit_id == $head)) | length')
-            if [ "$approvals" -eq 0 ]; then
-              problems+=("#$1 was merged without another person approving its final commit.")
-            fi
-
+            local head bad total
+            head=$(gh api "repos/$REPO/pulls/$1" --jq .head.sha)
             gh api "repos/$REPO/commits/$head/check-runs?per_page=100" > checks.json
             total=$(jq '.check_runs | length' checks.json)
             bad=$(jq -r '[.check_runs[]
@@ -98,7 +84,7 @@ jobs:
           done
 
           if [ "${#problems[@]}" -eq 0 ]; then
-            echo "Every commit is reviewed and green."
+            echo "Every commit comes from a green pull request."
             exit 0
           fi
 
@@ -107,9 +93,9 @@ jobs:
             echo
             printf -- '- %s\n' "${problems[@]}"
             echo
-            echo "Review them now, then close this issue. Run: $RUN_URL"
+            echo "Check them now, then close this issue. Run: $RUN_URL"
           } > body.md
           cat body.md
           gh api "repos/$REPO/issues" \
-            -f title="Unreviewed change on main (${HEAD_SHA:0:7})" -F body=@body.md --jq .html_url
+            -f title="Unchecked change on main (${HEAD_SHA:0:7})" -F body=@body.md --jq .html_url
           exit 1

@@ -5,13 +5,13 @@
 1. Branch from `main`. Name the branch after the change: `feat/dose-reminders`,
    `fix/reconnect`, `chore/bump-deps`.
 2. Open a pull request early, as a draft if it isn't ready.
-3. CI must be green and one other person must approve before merging.
+3. CI must be green before merging. Nobody else has to approve, but anyone on the
+   team can review.
 4. Squash-merge, so `main` keeps one commit per pull request.
 
 GitHub's free plan cannot enforce rule 3 in our private repositories. The shared
 main guard checks it after each merge instead, and opens an issue when a change
-reached `main` without a pull request, an approval or green checks. An approval
-only counts if it covers the last commit.
+reached `main` without a pull request or without green checks.
 
 ## Commit and PR titles
 
